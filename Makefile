@@ -5,9 +5,11 @@ COMPOSE = docker compose --env-file $(ENV_FILE)
 SERVICES ?= vault vault-init frontend nginx postgres postgres-monitor-init redis auth backend elasticsearch logstash kibana kibana-dashboards filebeat prometheus grafana node-exporter cadvisor postgres-exporter docker-socket-proxy orchestrator
 # Must match the image in services/orchestrator/src/neko/neko.service.ts.
 NEKO_IMAGE ?= ghcr.io/m1k1o/neko/firefox:latest
-# Socket of the active Docker context (rootless Docker uses /run/user/<uid>/docker.sock).
+# Socket and data directory of the active Docker context (rootless Docker uses
+# /run/user/<uid>/docker.sock and e.g. ~/.local/share/docker or /goinfre/...).
 DOCKER_SOCKET ?= $(patsubst unix://%,%,$(shell docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null))
-export DOCKER_SOCKET
+DOCKER_ROOT_DIR ?= $(shell docker info --format '{{.DockerRootDir}}' 2>/dev/null)
+export DOCKER_SOCKET DOCKER_ROOT_DIR
 # Address browsers use for Neko WebRTC media: the value in the env file, or
 # this machine's LAN address when that value is empty.
 NEKO_WEBRTC_NAT1TO1 ?= $(shell bash scripts/neko-host-ip.sh $(ENV_FILE))

@@ -59,7 +59,7 @@ Use `node:24-alpine` for the frontend. Commit the updated `package-lock.json`.
 | Discover is empty | Wrong data view or time range. | Pick the data view (gateway, WAF or application logs) and "Last 15 minutes", then make a fresh request. |
 | No SyncSpace dashboards in Kibana | `kibana-dashboards` failed (Kibana too slow to start, wrong `ELASTIC_PASSWORD`). | `docker compose logs kibana-dashboards`, then `make up` to import again. |
 | No application logs (`syncspace-app-*`) | Logstash was down when the lines were written (GELF over UDP is not resent), or its UDP port is missing. | `docker port syncspace-logstash` must show `12201/udp`; `docker inspect -f '{{.HostConfig.LogConfig.Type}}' syncspace-backend` must print `gelf`. `docker logs` still has the lines. |
-| Still empty | Pipeline broken somewhere. | Follow a request: `docker exec syncspace-nginx tail -1 /var/log/syncspace/access.json` → `docker exec syncspace-filebeat-1 filebeat test output` → `make logs SERVICES=logstash`. |
+| Still empty | Pipeline broken somewhere. | Follow a request: `docker exec syncspace-nginx tail -1 /var/log/syncspace/access.json` → `docker exec syncspace-filebeat filebeat test output --strict.perms=false` → `make logs SERVICES=logstash`. |
 | `logstash-init` or `kibana-init` exits 1 | Wrong `ELASTIC_PASSWORD`, `LOGSTASH_ES_PASSWORD`/`KIBANA_PASSWORD` shorter than 6 characters, or Elasticsearch did not answer for several minutes (both jobs try a slow request 12 times, 30 s each, 5 s apart). | `docker compose logs logstash-init kibana-init` names the request and the HTTP status. Fix `.env`, or free memory, then `make up`. |
 | Elasticsearch never becomes healthy | Not enough memory. | Free RAM, or lower `ES_JAVA_OPTS`. |
 

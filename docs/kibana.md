@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `syncspace-nginx-access-YYYY.MM.dd` | One line per HTTPS request: time, request ID, client address, method, path (no query string), status, bytes sent, response time, user agent. | Nginx writes `access.json` → Filebeat → Logstash (`gateway` pipeline). |
 | `syncspace-waf-audit-YYYY.MM.dd` | One record per request that ModSecurity blocked or that failed (any 4xx except 404, any 5xx): client, request line, status, matched CRS rules. No headers, no bodies. | ModSecurity writes `modsec_audit.json` → Filebeat → Logstash (`gateway` pipeline). |
-| `syncspace-app-YYYY.MM.dd` | What the services write to stdout/stderr: auth, backend, backend-migrate, orchestrator, frontend, postgres, vault, vault-init. | Docker's `gelf` logging driver → Logstash on UDP 12201 (`app` pipeline). |
+| `syncspace-app-YYYY.MM.dd` | What the services write to stdout/stderr: auth, backend, backend-migrate, orchestrator, frontend, postgres, redis, vault, vault-init. | Docker's `gelf` logging driver → Logstash on UDP 12201 (`app` pipeline). |
 
 ```text
 nginx ── access.json, modsec_audit.json ──► filebeat ──:5044──► logstash [gateway] ──┐
@@ -25,6 +25,7 @@ The `app` pipeline (`infra/elk/logstash/pipeline/app.conf`) takes the service na
 | backend, orchestrator | NestJS logger | `[Nest] 41 - … LOG [NestApplication] Nest application successfully started` |
 | auth | pino JSON (Fastify) | `{"level":30,"msg":"request completed","res":{"statusCode":200}}` |
 | postgres | Postgres log | `2026-12-07 16:40:40.415 UTC [404] ERROR: relation "x" does not exist` |
+| redis | Redis log | `1:M 13 Dec 2026 15:40:58.043 * Ready to accept connections tcp` |
 | vault | Vault log | `2026-12-07T16:02:50.437Z [INFO] core: vault is unsealed` |
 | frontend | Nginx access and error log | Docker's own health checks are dropped. |
 
@@ -49,17 +50,17 @@ To change a dashboard, edit it in Kibana, then go to **Stack Management → Save
 1. Make some traffic, an attack the WAF must block, and enough failed logins to hit the rate limit:
 
    ```bash
-   curl -kfsS https://localhost:8443/api/test
-   curl -ks -o /dev/null -w '%{http_code}\n' "https://localhost:8443/?q=<script>alert(1)</script>"   # 403
+   curl -kfsS -o /dev/null -w '%{http_code}\n' https://localhost:8443/signin                             # 200
+   curl -ks -o /dev/null -w '%{http_code}\n' "https://localhost:8443/?q=<script>alert(1)</script>"       # 403
    for i in $(seq 1 30); do curl -ks -o /dev/null -w '%{http_code} ' -X POST -H 'Content-Type: application/json' \
-     -d '{"identifier":"x","password":"y"}' https://localhost:8443/api/auth/login; done; echo        # 401 ... then 429
+     -d '{"identifier":"x","password":"y"}' https://localhost:8443/api/auth/login; done; echo            # 401 ... then 429
    ```
 
 2. Open the dashboards. The request, the block and the 429s appear within a few seconds.
 3. In **Discover**, pick a data view and try these searches:
 
    ```text
-   nginx.path : "/api/test" and nginx.status : 200
+   nginx.path : "/signin" and nginx.status : 200
    waf.transaction.messages.details.ruleId : 941100
    service.name : "postgres" and log.level : "error"
    log.level : (warn or error or fatal)
@@ -102,7 +103,7 @@ Kibana sends no usage data to Elastic (`TELEMETRY_OPTIN=false`).
 
 - **Kibana says it is not ready.** It takes 1–2 minutes to start. Check `make logs SERVICES="kibana-init kibana"`.
 - **No SyncSpace dashboards.** Read `docker compose logs kibana-dashboards`, then run `make up` to import them again.
-- **Gateway or WAF data missing.** Follow one request: `docker exec syncspace-nginx tail -1 /var/log/syncspace/access.json` → `docker exec syncspace-filebeat-1 filebeat test output` → `make logs SERVICES=logstash`.
+- **Gateway or WAF data missing.** Follow one request: `docker exec syncspace-nginx tail -1 /var/log/syncspace/access.json` → `docker exec syncspace-filebeat filebeat test output --strict.perms=false` → `make logs SERVICES=logstash`.
 - **App logs missing.** `docker inspect -f '{{.HostConfig.LogConfig.Type}}' syncspace-backend` must print `gelf`, and `docker port syncspace-logstash` must show `12201/udp -> 127.0.0.1:12201`. Lines written while Logstash was down are not sent again (UDP), but `docker logs` still has them.
 
 [Kibana Discover](https://www.elastic.co/guide/en/kibana/8.11/discover.html) · [Dashboards](https://www.elastic.co/guide/en/kibana/8.11/dashboard.html) · [Index lifecycle management](https://www.elastic.co/guide/en/elasticsearch/reference/8.11/index-lifecycle-management.html) · [Snapshot lifecycle management](https://www.elastic.co/guide/en/elasticsearch/reference/8.11/snapshots-take-snapshot.html) · [Docker GELF logging driver](https://docs.docker.com/engine/logging/drivers/gelf/)
