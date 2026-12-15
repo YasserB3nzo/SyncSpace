@@ -15,9 +15,8 @@ export class NekoControlClient {
     const token = createHmac('sha256', key).update(`neko-control:${sessionId}`).digest('hex');
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${token}`);
-    const baseUrl = (process.env.NEKO_CONTROL_PROXY_URL || 'http://nginx:8081').replace(/\/$/, '');
     try {
-      return await fetch(`${baseUrl}/neko/${sessionId}/api${route}`, {
+      return await fetch(`http://syncspace-neko-${sessionId}:8080/neko/${sessionId}/api${route}`, {
         ...init, headers, signal: AbortSignal.timeout(5000),
       });
     } catch {
