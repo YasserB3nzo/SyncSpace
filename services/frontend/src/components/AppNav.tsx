@@ -28,10 +28,15 @@ function LiveMessageUnreadDot() {
 
   useEffect(() => {
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+    };
   }, [refresh]);
 
   useEffect(() => {
+    if (!navigator.onLine) return;
     const controller = new AbortController();
     void listConversations(controller.signal).then((conversations) => {
       if (!controller.signal.aborted) setUnread(conversations.some(({ unread }) => unread > 0));
@@ -52,6 +57,7 @@ function AppNav({ hasUnreadMessages }: { hasUnreadMessages?: boolean }) {
     if (isAdmin) return;
     let request: AbortController | undefined;
     const refresh = () => {
+      if (!navigator.onLine) return;
       request?.abort();
       const controller = new AbortController();
       request = controller;
@@ -65,12 +71,14 @@ function AppNav({ hasUnreadMessages }: { hasUnreadMessages?: boolean }) {
     refresh();
     const timer = window.setInterval(refresh, 10_000);
     window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
     window.addEventListener(roomInvitationsRead, refresh);
     window.addEventListener(friendRequestsChanged, refresh);
     return () => {
       request?.abort();
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
       window.removeEventListener(roomInvitationsRead, refresh);
       window.removeEventListener(friendRequestsChanged, refresh);
     };

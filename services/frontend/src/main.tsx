@@ -22,7 +22,9 @@ import { AuthProvider } from './auth/AuthProvider.tsx'
 import RequireAuth, { RedirectAdmin, RedirectIfSignedIn } from './auth/RequireAuth.tsx'
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'))
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {})
+  })
 }
 
 createRoot(document.getElementById('root')!).render(
@@ -39,8 +41,8 @@ createRoot(document.getElementById('root')!).render(
 
             <Route element={<RedirectAdmin />}>
               <Route path="/" element={<App />} />
-              <Route path="*" element={<NotFound />} />
             </Route>
+            <Route path="*" element={<NotFound />} />
 
             <Route element={<RedirectIfSignedIn />}>
               <Route path="/signin" element={<SignIn />} />

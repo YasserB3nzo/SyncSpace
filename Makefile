@@ -16,7 +16,7 @@ HTTP_URL ?= http://localhost:8080
 HTTPS_URL ?= https://localhost:8443
 
 .DEFAULT_GOAL := up
-.PHONY: up down logs re config ps test db-up db-test psql update-db db-backup db-restore-check admin certs env neko-image
+.PHONY: up down logs re config ps test db-up db-test psql update-db db-backup db-restore-check admin certs env neko-image neko-down
 
 # The Neko image comes last, so a failed download never keeps the site down.
 PULL_NEKO = $(if $(filter orchestrator,$(SERVICES)),$(MAKE) --no-print-directory neko-image)
@@ -26,12 +26,14 @@ up: env certs
 	$(PULL_NEKO)
 
 down:
+	@$(MAKE) --no-print-directory neko-down
 	$(COMPOSE) down
 
 logs:
 	$(COMPOSE) logs -f $(SERVICES)
 
 re: env certs
+	@$(MAKE) --no-print-directory neko-down
 	$(COMPOSE) down -v
 	$(COMPOSE) up -d --build --force-recreate $(SERVICES)
 	$(PULL_NEKO)
@@ -43,14 +45,20 @@ ps:
 	$(COMPOSE) ps
 
 test:
-	test "$$(curl -kfsS "$(HTTPS_URL)/api/test")" = "The Back end Already healthy"
+	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/" | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/test" | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/status" | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/health/db" | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" https://localhost:5601/api/ | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" https://localhost:5601/api/status | grep -qx 404
 	$(COMPOSE) exec -T frontend nginx -t
 	$(COMPOSE) exec -T nginx nginx -t
 	$(COMPOSE) exec -T frontend wget -q -O /dev/null http://127.0.0.1:3000/
 	curl --fail --silent --show-error --insecure --output /dev/null $(HTTPS_URL)/
 	curl --fail --silent --show-error --insecure --output /dev/null $(HTTPS_URL)/signin
 	curl --fail --silent --show-error --insecure $(HTTPS_URL)/healthz
-	curl -kfsS "$(HTTPS_URL)/api/health/db" | grep -q '"database":"connected"'
+	$(COMPOSE) exec -T backend wget -q -O - http://127.0.0.1:3000/test | grep -qx "The Back end Already healthy"
+	$(COMPOSE) exec -T backend wget -q -O - http://127.0.0.1:3000/health/db | grep -q '"database":"connected"'
 	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/auth/me" | grep -q 401
 	curl -ks -o /dev/null -w "%{http_code}" --http1.1 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" --max-time 3 "$(HTTPS_URL)/ws/rooms/make-test" | grep -q 101
 	$(COMPOSE) exec -T orchestrator wget -q -O /dev/null http://127.0.0.1:3100/docker/health
@@ -63,7 +71,7 @@ test:
 	$(COMPOSE) exec -T prometheus wget -q -O /dev/null http://localhost:9090/-/ready
 	curl -ks -o /dev/null -w "%{http_code}" https://localhost:9090/-/ready | grep -q 401
 	$(COMPOSE) exec -T nginx sh -c '[ -z "$$PROMETHEUS_PASSWORD" ] || curl -kfsS -o /dev/null -u "$$PROMETHEUS_USER:$$PROMETHEUS_PASSWORD" https://localhost:9090/-/ready'
-	curl -ks -o /dev/null -w "%{http_code}" https://localhost:5601/api/status | grep -qE '^(200|401)$$'
+	$(COMPOSE) exec -T elasticsearch sh -c 'curl -s -o /dev/null -w "%{http_code}" http://kibana:5601/api/status' | grep -qE '^(200|401)$$'
 	curl -s -o /dev/null -w "%{http_code}" http://localhost:3001/ | grep -q 301
 
 db-up:
@@ -102,6 +110,12 @@ neko-image:
 	@docker image inspect $(NEKO_IMAGE) >/dev/null 2>&1 && exit 0; \
 	for try in 1 2 3; do docker pull $(NEKO_IMAGE) && exit 0; echo "Neko image: attempt $$try of 3 failed."; done; \
 	echo "The stack is up, but rooms cannot start a browser. Run 'make neko-image' again." >&2; exit 1
+
+# Browser containers are created dynamically by the orchestrator (outside
+# Compose), so stop and remove them before tearing down the syncspace-neko network.
+neko-down:
+	@ids=$$(docker ps -aq --filter label=com.syncspace.neko=true); \
+	[ -z "$$ids" ] || docker rm -f $$ids >/dev/null
 
 # FORCE=1 rotates the local certificate; recreate nginx after rotation.
 certs:
