@@ -728,3 +728,517 @@ GET {{base}}/api/auth/me?file=../../../../etc/passwd
 # Expected: 403 Forbidden (ALLOWED_METHODS only allows GET HEAD POST OPTIONS PATCH DELETE!)
 PUT {{base}}/api/auth/me
 Authorization: Bearer {{adminToken}}
+
+
+################################################################################
+# ==============================================================================
+#                              aelbouss tests
+# ==============================================================================
+# Backend API tests for endpoints, fields, guards & edge cases that DO NOT
+# exist in the React user interface (NestJS backend + Nginx backend guards).
+#
+# HOW TO RUN:
+#   1. Run Section 0B (`loginAdmin`) first so `{{adminToken}}` is captured.
+#   2. Run Tests 65A-65F below to create & log in 3 isolated test users
+#      (independent from Alice/Bob, which Tests 47-48 delete).
+#   3. Run Tests 66-108 in order — all IDs & tokens auto-fill!
+################################################################################
+
+### 65A. [aelbouss setup] Register Test User 1 (Expected: 201)
+# @name aeReg1
+POST {{base}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "aelbouss_u1_{{run}}",
+  "email": "aelbouss_u1_{{run}}@syncspace.local",
+  "password": "{{userPass}}",
+  "displayName": "Aelbouss One"
+}
+
+### 65B. [aelbouss setup] Login Test User 1 (Expected: 200)
+# @name aeLogin1
+# @no-cookie-jar
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "identifier": "aelbouss_u1_{{run}}",
+  "password": "{{userPass}}"
+}
+
+### 65C. [aelbouss setup] Register Test User 2 (Expected: 201)
+# @name aeReg2
+POST {{base}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "aelbouss_u2_{{run}}",
+  "email": "aelbouss_u2_{{run}}@syncspace.local",
+  "password": "{{userPass}}",
+  "displayName": "Aelbouss Two"
+}
+
+### 65D. [aelbouss setup] Login Test User 2 (Expected: 200)
+# @name aeLogin2
+# @no-cookie-jar
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "identifier": "aelbouss_u2_{{run}}",
+  "password": "{{userPass}}"
+}
+
+### 65E. [aelbouss setup] Register Test User 3 (Expected: 201)
+# @name aeReg3
+POST {{base}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "aelbouss_u3_{{run}}",
+  "email": "aelbouss_u3_{{run}}@syncspace.local",
+  "password": "{{userPass}}",
+  "displayName": "Aelbouss Three"
+}
+
+### 65F. [aelbouss setup] Login Test User 3 (Expected: 200)
+# @name aeLogin3
+# @no-cookie-jar
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "identifier": "aelbouss_u3_{{run}}",
+  "password": "{{userPass}}"
+}
+
+
+################################################################################
+# aelbouss tests — GROUP A: USERS API (/api/users)
+# (UI never exposes POST /api/users, non-admin GET /api/users, other-user
+#  GET /api/users/:id, or non-admin username/email/other-account PATCH.)
+################################################################################
+
+### 66. Non-Admin Tries Direct Backend User Creation (POST /api/users)
+# Expected: 403 Forbidden ("Admin role required")
+POST {{base}}/api/users
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "username": "ae_unauth_{{run}}",
+  "email": "ae_unauth_{{run}}@syncspace.local"
+}
+
+### 67. Admin Direct Backend User Creation (POST /api/users — NO UI EXISTS)
+# Expected: 201 Created (creates row directly in backend users table)
+# @name aeCreateDirectUser
+POST {{base}}/api/users
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "username": "ae_direct_{{run}}",
+  "email": "ae_direct_{{run}}@syncspace.local",
+  "displayName": "Direct Backend User"
+}
+
+### 68. Regular User Calls GET /api/users (Public Projection Only — NO email!)
+# Expected: 200 OK (each item has id, username, displayName, avatar, createdAt; NO email)
+GET {{base}}/api/users
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 69. Regular User Calls GET /api/users/:otherId (Public Projection — NO email!)
+# Expected: 200 OK (unlike GET own ID, other user's email is stripped)
+GET {{base}}/api/users/{{aeLogin2.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 70. Regular User Tries Changing Own Username/Email via PATCH /api/users/:id
+# Expected: 403 Forbidden ("Only an admin can change a username or email")
+PATCH {{base}}/api/users/{{aeLogin1.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "username": "ae_renamed_{{run}}",
+  "email": "ae_renamed_{{run}}@syncspace.local"
+}
+
+### 71. Regular User Tries Updating Another User via PATCH /api/users/:otherId
+# Expected: 403 Forbidden ("You can only modify your own account")
+PATCH {{base}}/api/users/{{aeLogin2.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "displayName": "Hijacked Name"
+}
+
+### 72. Backend ValidationPipe Bypass: Invalid Avatar URL + Extra Field
+# Expected: 400 Bad Request (forbidNonWhitelisted + AVATAR_PATTERN reject non-data-URI & extra fields)
+PATCH {{base}}/api/users/{{aeLogin1.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "avatar": "https://evil.example.com/avatar.png",
+  "globalRole": "ADMIN"
+}
+
+### 73. Cleanup Direct Backend User (DELETE /api/users/:id)
+# Expected: 200 OK
+DELETE {{base}}/api/users/{{aeCreateDirectUser.response.body.id}}
+Authorization: Bearer {{adminToken}}
+
+
+################################################################################
+# aelbouss tests — GROUP B: FRIENDS API (/api/friends)
+# (UI has NO block feature / PATCH /:id/block, never sends targetUserId,
+#  and blocks empty/self/overlong search queries in the browser.)
+################################################################################
+
+### 74. Send Friend Request Using targetUserId (UI Only Uses targetUsername)
+# Expected: 201 Created (U1 -> U2)
+# @name aeFriendReq12
+POST {{base}}/api/friends/request
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "targetUserId": "{{aeLogin2.response.body.user.id}}"
+}
+
+### 75. Send Friend Request to Self
+# Expected: 400 Bad Request ("You cannot send a friend request to yourself")
+POST {{base}}/api/friends/request
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "targetUserId": "{{aeLogin1.response.body.user.id}}"
+}
+
+### 76. Send Friend Request With Empty Body {}
+# Expected: 400 Bad Request ("Either targetUserId or targetUsername must be provided")
+POST {{base}}/api/friends/request
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{}
+
+### 77. Requester Tries to Accept Their Own Outgoing Friend Request
+# Expected: 403 Forbidden ("Only the recipient can accept a friend request")
+PATCH {{base}}/api/friends/{{aeFriendReq12.response.body.id}}/accept
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 78. Unrelated Third User (U3) Tries to Block U1<->U2 Relationship
+# Expected: 403 Forbidden ("You cannot block this user through this relationship")
+PATCH {{base}}/api/friends/{{aeFriendReq12.response.body.id}}/block
+Authorization: Bearer {{aeLogin3.response.body.accessToken}}
+
+### 79. U2 Blocks U1 (PATCH /api/friends/:id/block — NO UI EXISTS FOR BLOCKING!)
+# Expected: 200 OK (status becomes "BLOCKED")
+PATCH {{base}}/api/friends/{{aeFriendReq12.response.body.id}}/block
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 80. Blocked User U1 Tries to Send Friend Request Again
+# Expected: 403 Forbidden ("Cannot send friend request to this user")
+POST {{base}}/api/friends/request
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "targetUsername": "aelbouss_u2_{{run}}"
+}
+
+### 81. Friend Search Query Over 100 Characters (101 chars)
+# Expected: 400 Bad Request ("q must be one search of at most 100 characters")
+GET {{base}}/api/friends/search?q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 82A. Reset Block: U2 Removes Blocked Record
+# Expected: 200 OK
+DELETE {{base}}/api/friends/{{aeFriendReq12.response.body.id}}
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 82B. Re-Send Friend Request U1 -> U2 (Needed for DM & Room Invite Tests)
+# Expected: 201 Created
+# @name aeFriendU1U2
+POST {{base}}/api/friends/request
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "targetUsername": "aelbouss_u2_{{run}}"
+}
+
+### 82C. U2 Accepts Friendship With U1
+# Expected: 200 OK
+PATCH {{base}}/api/friends/{{aeFriendU1U2.response.body.id}}/accept
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+
+################################################################################
+# aelbouss tests — GROUP C: DIRECT MESSAGES API (/api/direct-messages)
+# (UI never passes ?limit=..., never DMs non-friends or self, and disables
+#  empty submissions in the form.)
+################################################################################
+
+### 83. Send DM to Non-Friend (U1 -> U3)
+# Expected: 403 Forbidden ("You can only message your friends")
+POST {{base}}/api/direct-messages/aelbouss_u3_{{run}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "content": "Hi stranger"
+}
+
+### 84. Send DM to Yourself (U1 -> U1)
+# Expected: 400 Bad Request ("You cannot send a message to yourself")
+POST {{base}}/api/direct-messages/aelbouss_u1_{{run}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "content": "Note to self"
+}
+
+### 85. Send Whitespace-Only DM Content
+# Expected: 400 Bad Request ("content must not be empty")
+POST {{base}}/api/direct-messages/aelbouss_u2_{{run}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "content": "     "
+}
+
+### 86A. Send DM #1 (U1 -> Friend U2) for Pagination Test
+# Expected: 201 Created
+POST {{base}}/api/direct-messages/aelbouss_u2_{{run}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "content": "First message for limit test"
+}
+
+### 86B. Send DM #2 (U1 -> Friend U2) for Pagination Test
+# Expected: 201 Created
+POST {{base}}/api/direct-messages/aelbouss_u2_{{run}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "content": "Second message for limit test"
+}
+
+### 87. Read DM Thread With Backend-Only ?limit=1 Parameter (UI Never Sends limit)
+# Expected: 200 OK (hasMore: true, messages.length === 1)
+GET {{base}}/api/direct-messages/aelbouss_u2_{{run}}?limit=1
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 88. Read DM Thread With Out-of-Range ?limit=101 (Max is 100)
+# Expected: 400 Bad Request
+GET {{base}}/api/direct-messages/aelbouss_u2_{{run}}?limit=101
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 89. Read DM Thread With Malformed ?before=not-a-uuid
+# Expected: 400 Bad Request ("before must be a message id")
+GET {{base}}/api/direct-messages/aelbouss_u2_{{run}}?before=not-a-uuid
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+
+################################################################################
+# aelbouss tests — GROUP D: ROOMS & INVITATIONS (/api/rooms, /api/room-invitations)
+# (UI has NO room description input, CANNOT toggle isPrivate after creation,
+#  NEVER transfers role to "OWNER" via PATCH /members/:userId/role, and prevents
+#  non-member private probes, capacity overflows, self-kick, and owner-demote.)
+################################################################################
+
+### 90. Create Room With Backend-Only "description" Field (NO UI Input Exists)
+# Expected: 201 Created (description saved and returned)
+# @name aeRoom
+POST {{base}}/api/rooms
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "name": "Aelbouss Room {{run}}",
+  "description": "Created directly via API with a description",
+  "isPrivate": false
+}
+
+### 91. Create Room Validation Bypass (Short Name + Extra Non-Whitelisted Field)
+# Expected: 400 Bad Request
+POST {{base}}/api/rooms
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "name": "ab",
+  "ownerId": "{{aeLogin1.response.body.user.id}}"
+}
+
+### 92. Update Room "description" & Toggle "isPrivate": true (NO UI Exists for Either!)
+# Expected: 200 OK
+PATCH {{base}}/api/rooms/{{aeRoom.response.body.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "description": "Updated backend description",
+  "isPrivate": true
+}
+
+### 93. Non-Member (U3) Tries GET /api/rooms/:id on Now-Private Room
+# Expected: 403 Forbidden ("Access denied to private room")
+GET {{base}}/api/rooms/{{aeRoom.response.body.id}}
+Authorization: Bearer {{aeLogin3.response.body.accessToken}}
+
+### 94. Non-Member (U3) Tries Direct POST /api/rooms/:id/join on Private Room
+# Expected: 403 Forbidden ("Cannot directly join a private room")
+POST {{base}}/api/rooms/{{aeRoom.response.body.id}}/join
+Authorization: Bearer {{aeLogin3.response.body.accessToken}}
+
+### 95. Owner Tries Inviting Non-Friend (U3) to Room
+# Expected: 403 Forbidden ("You can only invite friends.")
+POST {{base}}/api/room-invitations/{{aeRoom.response.body.id}}/recipients/{{aeLogin3.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 96A. Owner Invites Friend (U2) to Private Room
+# Expected: 204 No Content
+POST {{base}}/api/room-invitations/{{aeRoom.response.body.id}}/recipients/{{aeLogin2.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 96B. Friend (U2) Joins Private Room via Invitation
+# Expected: 204 No Content
+POST {{base}}/api/room-invitations/{{aeRoom.response.body.id}}/join
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 97A. Owner Switches Room Back to Public & Caps maxMembers = 2
+# Expected: 200 OK
+PATCH {{base}}/api/rooms/{{aeRoom.response.body.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "isPrivate": false,
+  "maxMembers": 2
+}
+
+### 97B. U3 Tries Joining Full Room (2/2 Members Present)
+# Expected: 403 Forbidden ("This room has reached its member limit.")
+POST {{base}}/api/rooms/{{aeRoom.response.body.id}}/join
+Authorization: Bearer {{aeLogin3.response.body.accessToken}}
+
+### 98. Regular Room Member (U2) Tries to Kick Owner (U1)
+# Expected: 403 Forbidden ("Action requires one of the following roles: [OWNER, MODERATOR]")
+DELETE {{base}}/api/rooms/{{aeRoom.response.body.id}}/members/{{aeLogin1.response.body.user.id}}
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 99. Owner (U1) Tries to Kick Self
+# Expected: 400 Bad Request ("Cannot kick yourself; use leave room instead")
+DELETE {{base}}/api/rooms/{{aeRoom.response.body.id}}/members/{{aeLogin1.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 100. Owner (U1) Tries to Demote Self Directly to MEMBER
+# Expected: 400 Bad Request ("The room needs an owner: transfer ownership to another member first")
+PATCH {{base}}/api/rooms/{{aeRoom.response.body.id}}/members/{{aeLogin1.response.body.user.id}}/role
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "role": "MEMBER"
+}
+
+### 101. Transfer Ownership via Role API (role: "OWNER" — UI Only Sends MODERATOR/MEMBER!)
+# Expected: 200 OK (U2 becomes OWNER; U1 is automatically demoted to MODERATOR)
+PATCH {{base}}/api/rooms/{{aeRoom.response.body.id}}/members/{{aeLogin2.response.body.user.id}}/role
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "role": "OWNER"
+}
+
+### 102. Former Owner U1 (Now MODERATOR) Tries to Kick New Owner U2
+# Expected: 403 Forbidden ("Cannot kick the room owner")
+DELETE {{base}}/api/rooms/{{aeRoom.response.body.id}}/members/{{aeLogin2.response.body.user.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 103. New Owner U2 Tries Leaving Without successorUserId
+# Expected: 400 Bad Request ("Select a viewer to become host, or close the room.")
+POST {{base}}/api/rooms/{{aeRoom.response.body.id}}/leave
+Authorization: Bearer {{aeLogin2.response.body.accessToken}}
+
+### 104. Non-Admin Tries GET /api/rooms/admin/overview
+# Expected: 403 Forbidden ("Admin role required")
+GET {{base}}/api/rooms/admin/overview
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+### 105. Non-Admin Tries DELETE /api/rooms/admin/:targetRoomId
+# Expected: 403 Forbidden ("Admin role required")
+DELETE {{base}}/api/rooms/admin/{{aeRoom.response.body.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+
+################################################################################
+# aelbouss tests — GROUP E: INTERNAL HEALTH ROUTES & WEBSOCKET METHOD GUARD
+# (Backend routes blocked or restricted by Nginx reverse proxy.)
+################################################################################
+
+### 106A. Internal Backend Health Route /api/test Blocked Externally by Nginx
+# Expected: 404 (explicitly blocked in Nginx default.conf.template)
+GET {{base}}/api/test
+
+### 106B. Internal Backend DB Health Route /api/health/db Blocked Externally by Nginx
+# Expected: 404 (explicitly blocked in Nginx default.conf.template)
+GET {{base}}/api/health/db
+
+### 107. Disallowed POST Method on /ws/rooms/:id (Nginx limit_except GET)
+# Expected: 403 Forbidden (prevents /ws/ from exposing REST routes)
+POST {{base}}/ws/rooms/{{aeRoom.response.body.id}}
+Authorization: Bearer {{aeLogin1.response.body.accessToken}}
+
+
+################################################################################
+# aelbouss tests — CLEANUP
+################################################################################
+
+### 108A. Cleanup: Admin Deletes Test Room
+# Expected: 204 No Content
+DELETE {{base}}/api/rooms/admin/{{aeRoom.response.body.id}}
+Authorization: Bearer {{adminToken}}
+
+### 108B. Cleanup: Admin Deletes U1 from Auth
+# Expected: 200 OK
+DELETE {{base}}/api/rbac/admin/users/{{aeLogin1.response.body.user.id}}
+Authorization: Bearer {{adminToken}}
+
+### 108C. Cleanup: Admin Deletes U1 from Backend
+# Expected: 200 OK
+DELETE {{base}}/api/users/{{aeLogin1.response.body.user.id}}
+Authorization: Bearer {{adminToken}}
+
+### 108D. Cleanup: Admin Deletes U2 from Auth
+# Expected: 200 OK
+DELETE {{base}}/api/rbac/admin/users/{{aeLogin2.response.body.user.id}}
+Authorization: Bearer {{adminToken}}
+
+### 108E. Cleanup: Admin Deletes U2 from Backend
+# Expected: 200 OK
+DELETE {{base}}/api/users/{{aeLogin2.response.body.user.id}}
+Authorization: Bearer {{adminToken}}
+
+### 108F. Cleanup: Admin Deletes U3 from Auth
+# Expected: 200 OK
+DELETE {{base}}/api/rbac/admin/users/{{aeLogin3.response.body.user.id}}
+Authorization: Bearer {{adminToken}}
+
+### 108G. Cleanup: Admin Deletes U3 from Backend
+# Expected: 200 OK
+DELETE {{base}}/api/users/{{aeLogin3.response.body.user.id}}
+Authorization: Bearer {{adminToken}}
