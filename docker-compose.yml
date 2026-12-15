@@ -331,6 +331,7 @@ services:
 
   filebeat:
     image: docker.elastic.co/beats/filebeat:8.11.0
+    container_name: syncspace-filebeat
     restart: unless-stopped
     # The config is bind-mounted from the checkout, so its mode follows the
     # host's umask; a group-writable file (umask 002) would make Filebeat exit.
