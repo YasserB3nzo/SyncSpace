@@ -116,6 +116,36 @@ server {
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header X-Frame-Options "SAMEORIGIN" always;
 
+    error_page 404 /__syncspace_404;
+
+    location = /__syncspace_404 {
+        internal;
+        proxy_pass http://syncspace_frontend/index.html;
+        proxy_connect_timeout 5s;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+    }
+
+    location = /api {
+        return 404;
+    }
+    location = /api/ {
+        return 404;
+    }
+    location = /api/test {
+        return 404;
+    }
+    location = /api/health/db {
+        return 404;
+    }
+    location = /api/status {
+        return 404;
+    }
+
     location / {
         client_max_body_size 0;
 
@@ -250,6 +280,7 @@ server {
     listen 3001 ssl;
     server_name ${SERVER_NAME};
     modsecurity off;
+    include includes/deny-neko.conf;
 
     ssl_certificate ${SSL_CERT_FILE};
     ssl_certificate_key ${SSL_CERT_KEY_FILE};
@@ -279,6 +310,7 @@ server {
     listen 5601 ssl;
     server_name ${SERVER_NAME};
     modsecurity off;
+    include includes/deny-neko.conf;
 
     ssl_certificate ${SSL_CERT_FILE};
     ssl_certificate_key ${SSL_CERT_KEY_FILE};
@@ -287,6 +319,29 @@ server {
     ssl_session_cache shared:MozSSL:10m;
     ssl_session_tickets off;
     error_page 497 =301 https://$host:$server_port$request_uri;
+    error_page 404 /__syncspace_404;
+
+    location = /__syncspace_404 {
+        internal;
+        proxy_pass http://syncspace_frontend/404.html;
+        proxy_connect_timeout 5s;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+    }
+
+    location = /api {
+        return 404;
+    }
+    location = /api/ {
+        return 404;
+    }
+    location = /api/status {
+        return 404;
+    }
 
     location / {
         # Saved-object imports can be a few megabytes.
@@ -307,6 +362,7 @@ server {
     listen 9090 ssl;
     server_name ${SERVER_NAME};
     modsecurity off;
+    include includes/deny-neko.conf;
 
     ssl_certificate ${SSL_CERT_FILE};
     ssl_certificate_key ${SSL_CERT_KEY_FILE};
@@ -331,5 +387,30 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# Internal Neko-control relay: lets `backend` call Neko's control API without
+# joining `syncspace-neko` (so Neko Firefox containers cannot reach backend:3000).
+# Port 8081 is never published on the host and allows only the `backend` network.
+server {
+    listen 8081;
+    server_name _;
+    modsecurity off;
+
+    include includes/allow-backend-only.conf;
+
+    location ~ "^/neko/(?<neko_id>[0-9]{1,10})/api/" {
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        proxy_pass http://syncspace-neko-$neko_id:8080;
+        proxy_connect_timeout 5s;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        return 404;
     }
 }

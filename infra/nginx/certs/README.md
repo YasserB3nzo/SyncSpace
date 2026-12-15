@@ -11,8 +11,13 @@ make certs FORCE=1
 docker compose --env-file .env.example up -d --force-recreate nginx
 ```
 
-The certificate is self-signed and covers localhost, 127.0.0.1 and ::1. Browsers
-will show a trust warning. Use properly provisioned certificates for deployment.
+The certificate is signed by a local development Root CA (`ca.crt`) and covers
+localhost, 127.0.0.1 and ::1. Import `ca.crt` once into your browser's
+Authorities store to trust `https://localhost:8443` (and allow PWA Service
+Worker registration without SSL errors). Rotating `server.crt` with
+`make certs FORCE=1` keeps the existing `ca.crt`; pass `--force-ca` to
+`scripts/generate-local-certs.sh` to regenerate the CA as well. Use properly
+provisioned certificates for deployment.
 The old committed development key remains in Git history and must not be reused.
 The host directory is owner-only; the files are readable through the read-only
 mount by the image's unprivileged Nginx process.
