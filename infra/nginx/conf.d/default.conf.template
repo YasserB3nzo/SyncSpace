@@ -289,6 +289,23 @@ server {
     ssl_session_cache shared:MozSSL:10m;
     ssl_session_tickets off;
     error_page 497 =301 https://$host:$server_port$request_uri;
+    error_page 404 /__grafana_404;
+
+    location = /__grafana_404 {
+        internal;
+        root /usr/share/nginx/html;
+        try_files /grafana-404.html =404;
+    }
+
+    location = /api {
+        return 404;
+    }
+    location = /api/ {
+        return 404;
+    }
+    location = /api/health {
+        return 404;
+    }
 
     location / {
         resolver 127.0.0.11 valid=10s ipv6=off;

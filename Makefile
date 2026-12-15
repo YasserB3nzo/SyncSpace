@@ -51,12 +51,15 @@ test:
 	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/health/db" | grep -qx 404
 	curl -ks -o /dev/null -w "%{http_code}" https://localhost:5601/api/ | grep -qx 404
 	curl -ks -o /dev/null -w "%{http_code}" https://localhost:5601/api/status | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" https://localhost:3001/api/ | grep -qx 404
+	curl -ks -o /dev/null -w "%{http_code}" https://localhost:3001/api/health | grep -qx 404
 	$(COMPOSE) exec -T frontend nginx -t
 	$(COMPOSE) exec -T nginx nginx -t
 	$(COMPOSE) exec -T frontend wget -q -O /dev/null http://127.0.0.1:3000/
 	curl --fail --silent --show-error --insecure --output /dev/null $(HTTPS_URL)/
 	curl --fail --silent --show-error --insecure --output /dev/null $(HTTPS_URL)/signin
 	curl --fail --silent --show-error --insecure $(HTTPS_URL)/healthz
+	$(COMPOSE) exec -T backend wget -q -O - http://127.0.0.1:3000/ | grep -qx "the backend alive"
 	$(COMPOSE) exec -T backend wget -q -O - http://127.0.0.1:3000/test | grep -qx "The Back end Already healthy"
 	$(COMPOSE) exec -T backend wget -q -O - http://127.0.0.1:3000/health/db | grep -q '"database":"connected"'
 	curl -ks -o /dev/null -w "%{http_code}" "$(HTTPS_URL)/api/auth/me" | grep -q 401
@@ -67,11 +70,11 @@ test:
 	$(COMPOSE) exec -T elasticsearch sh -c 'curl -fsS -o /dev/null -u "elastic:$$ELASTIC_PASSWORD" localhost:9200/_slm/policy/syncspace-daily-snapshots'
 	$(COMPOSE) exec -T elasticsearch sh -c 'curl -fsS -o /dev/null -u "elastic:$$ELASTIC_PASSWORD" http://kibana:5601/api/saved_objects/dashboard/syncspace-gateway'
 	$(COMPOSE) exec -T prometheus wget -q -O - http://postgres-exporter:9187/metrics | grep -q '^pg_up 1'
-	curl -kfsS -o /dev/null https://localhost:3001/api/health
+	$(COMPOSE) exec -T grafana wget -q -O - http://127.0.0.1:3000/api/health | grep -q '"database": "ok"'
 	$(COMPOSE) exec -T prometheus wget -q -O /dev/null http://localhost:9090/-/ready
 	curl -ks -o /dev/null -w "%{http_code}" https://localhost:9090/-/ready | grep -q 401
 	$(COMPOSE) exec -T nginx sh -c '[ -z "$$PROMETHEUS_PASSWORD" ] || curl -kfsS -o /dev/null -u "$$PROMETHEUS_USER:$$PROMETHEUS_PASSWORD" https://localhost:9090/-/ready'
-	$(COMPOSE) exec -T elasticsearch sh -c 'curl -s -o /dev/null -w "%{http_code}" http://kibana:5601/api/status' | grep -qE '^(200|401)$$'
+	$(COMPOSE) exec -T elasticsearch sh -c 'curl -fsS -u "elastic:$$ELASTIC_PASSWORD" http://kibana:5601/api/status' | grep -q '"level":"available"'
 	curl -s -o /dev/null -w "%{http_code}" http://localhost:3001/ | grep -q 301
 
 db-up:
