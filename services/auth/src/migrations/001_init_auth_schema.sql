@@ -8,10 +8,12 @@ BEGIN
     JOIN pg_namespace n ON n.oid = t.typnamespace
     WHERE t.typname = 'global_role' AND n.nspname = 'auth'
   ) THEN
-    CREATE TYPE auth.global_role AS ENUM ('USER', 'ADMIN');
+    CREATE TYPE auth.global_role AS ENUM ('USER', 'ADMIN', 'SUPER_ADMIN');
   END IF;
 END
 $$;
+
+ALTER TYPE auth.global_role ADD VALUE IF NOT EXISTS 'SUPER_ADMIN';
 
 CREATE TABLE IF NOT EXISTS auth.users (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -49,3 +51,7 @@ CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id
 
 CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user_id
   ON auth.oauth_accounts (user_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_single_super_admin
+  ON auth.users (global_role)
+  WHERE global_role = 'SUPER_ADMIN';

@@ -70,7 +70,7 @@ export async function authRoutes(fastify) {
           required: ['username', 'email', 'password'],
           additionalProperties: false,
           properties: {
-            username: { type: 'string', minLength: 3, maxLength: 32, pattern:'^[a-zA-Z0-9_]+$' },
+            username: { type: 'string', minLength: 3, maxLength: 32, pattern: '^[a-zA-Z0-9_]+$' },
             email: { type: 'string', format: 'email', maxLength: 255 },
             password: { type: 'string', minLength: 8, maxLength: 128 },
             displayName: { type: 'string', minLength: 1, maxLength: 100 },
@@ -91,10 +91,15 @@ export async function authRoutes(fastify) {
       const email = request.body.email.trim().toLowerCase();
       const displayName = request.body.displayName?.trim() || username;
 
-      const globalRole =
-        fastify.config.adminBootstrapEmail && email === fastify.config.adminBootstrapEmail
-          ? 'ADMIN'
-          : 'USER';
+      let globalRole = 'USER';
+      if (fastify.config.adminBootstrapEmail && email === fastify.config.adminBootstrapEmail) {
+        const superadminExists = await fastify.db.query(
+          "SELECT 1 FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1"
+        );
+        if (superadminExists.rows.length === 0) {
+          globalRole = 'SUPER_ADMIN';
+        }
+      }
 
       const passwordHash = await hashPassword(request.body.password);
 

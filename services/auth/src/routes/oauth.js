@@ -130,10 +130,16 @@ async function findOrCreateGoogleUser(db, config, profile) {
 
   const username = await pickUniqueUsername(db, profile.email);
   const displayName = (profile.displayName || username).slice(0, 100);
-  const globalRole =
-    config.adminBootstrapEmail && profile.email === config.adminBootstrapEmail
-      ? 'ADMIN'
-      : 'USER';
+
+  let globalRole = 'USER';
+  if (config.adminBootstrapEmail && email === config.adminBootstrapEmail) {
+    const superadminExists = await db.query(
+      "SELECT 1 FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1"
+    );
+    if (superadminExists.rows.length === 0) {
+      globalRole = 'SUPER_ADMIN';
+    }
+  }
 
   const createdUser = await db.query(
     `INSERT INTO auth.users (username, email, password_hash, display_name, global_role)

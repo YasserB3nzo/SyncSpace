@@ -1,6 +1,11 @@
-# Practice: Adding `SUPER_ADMIN` Hierarchy (Every Single Line & Word Explained)
+# Practice: Adding ONE Single `SUPER_ADMIN` (Every Single Line & Word Explained)
 
 > **Goal:** Fix the exact hole the jury found: right now, if the first `ADMIN` promotes a helper to `ADMIN`, that new `ADMIN` can immediately delete or demote the founder and take over the project!
+>
+> **Ironclad Rule:** There will be **STRICTLY ONE SINGLE `SUPER_ADMIN`** — the very first admin created! **Zero possibility** to promote or create a second `SUPER_ADMIN`, enforced at **3 separate layers**:
+> 1. **PostgreSQL Database:** Partial `UNIQUE INDEX` physically forbids a 2nd `SUPER_ADMIN` row.
+> 2. **Fastify AJV Schema:** `PATCH` only accepts `enum: ['USER', 'ADMIN']` — sending `'SUPER_ADMIN'` is rejected with `400` before your handler even runs!
+> 3. **Admin UI:** The role dropdown only offers `User` and `Admin` — never `Super Admin`.
 >
 > **How to use this file:** I did **not** touch your source files. Every single step shows the **exact lines to write**, followed immediately by a **line-by-line, word-by-word explanation** so you can type every line yourself by hand and defend every single character!
 
@@ -8,16 +13,16 @@
 
 ## 0. The Exact Permission Rules (Keep This Table in Front of You)
 
-| Action | `USER` | `ADMIN` (Helper) | `SUPER_ADMIN` (Founder / Owner) |
+| Action | `USER` | `ADMIN` (Helper) | `SUPER_ADMIN` (The One Owner) |
 | :--- | :---: | :---: | :---: |
 | Open `/rbac/admin/users` (`GET`) | `403` | `200` (Allowed) | `200` (Allowed) |
 | Edit own `username` / `displayName` | — | `200` (Allowed) | `200` (Allowed) |
-| Change own `globalRole` (self-demote OR self-promote!) | — | **`400` Blocked** | **`400` Blocked** |
-| Edit a regular `USER`'s `username` / `displayName` | `403` | `200` (Allowed) | `200` (Allowed) |
-| Delete a regular `USER` | `403` | `200` (Allowed) | `200` (Allowed) |
-| Promote/demote ANYONE's role (`USER` / `ADMIN` / `SUPER_ADMIN`) | `403` | **`403` Blocked** | `200` (Allowed) |
+| Change own `globalRole` | — | **`400` Blocked** | **`400` Blocked** |
+| Edit or delete a regular `USER` | `403` | `200` (Allowed) | `200` (Allowed) |
+| Promote/demote someone between `USER` ↔ `ADMIN` | `403` | **`403` Blocked** | `200` (Allowed) |
 | Edit or delete an `ADMIN` | `403` | **`403` Blocked** | `200` (Allowed) |
-| Edit, demote, or delete a `SUPER_ADMIN` | `403` | **`403` Blocked** | Only if **another** `SUPER_ADMIN` AND `countSuperAdmins > 1` (else `400`) |
+| Promote ANYONE to `SUPER_ADMIN` | `400` | **`400` Blocked (AJV)** | **`400` Blocked (AJV — Impossible!)** |
+| Demote or delete the `SUPER_ADMIN` | `403` | **`403` Blocked** | **`400` Blocked (Impossible!)** |
 
 ### Complete File Checklist
 - **Part 1 — Your Auth Service (6 files — core logic):**
@@ -81,6 +86,13 @@ $$;
 ALTER TYPE auth.global_role ADD VALUE IF NOT EXISTS 'SUPER_ADMIN';
 ```
 
+### And at the VERY BOTTOM of `001_init_auth_schema.sql` (after line 51), add this Partial Unique Index:
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS idx_single_super_admin
+  ON auth.users (global_role)
+  WHERE global_role = 'SUPER_ADMIN';
+```
+
 ### Every Single Line & Word Explained
 
 1. **`CREATE TYPE auth.global_role AS ENUM ('USER', 'ADMIN', 'SUPER_ADMIN');`**
@@ -98,6 +110,15 @@ ALTER TYPE auth.global_role ADD VALUE IF NOT EXISTS 'SUPER_ADMIN';
    - `'SUPER_ADMIN'`: the exact string value being added.
    - `;`: terminates the SQL statement.
 
+3. **`CREATE UNIQUE INDEX IF NOT EXISTS idx_single_super_admin ON auth.users (global_role) WHERE global_role = 'SUPER_ADMIN';`**
+   - **THIS IS A POSTGRESQL PARTIAL UNIQUE INDEX — THE DATABASE-LEVEL LOCK!**
+   - `CREATE UNIQUE INDEX`: creates an index where duplicate values are **physically forbidden** by PostgreSQL.
+   - `IF NOT EXISTS`: idempotent — safe to run on every server boot without error.
+   - `idx_single_super_admin`: the name of our unique index.
+   - `ON auth.users (global_role)`: indexes the `global_role` column of the `auth.users` table.
+   - `WHERE global_role = 'SUPER_ADMIN'`: the **"partial"** filter! PostgreSQL ONLY inserts rows with `global_role = 'SUPER_ADMIN'` into this unique index — it completely ignores `'USER'` and `'ADMIN'` rows!
+   - **Result:** You can have **1,000,000 `'USER'`s** and **100 `'ADMIN'`s**, because they are NOT in this index — **but the moment ANY code, race condition, or SQL script tries to create a 2nd row with `global_role = 'SUPER_ADMIN'`, PostgreSQL sees `'SUPER_ADMIN'` is already in `idx_single_super_admin` and rejects it with error `23505`!**
+
 ---
 
 ## Step 2 — `services/auth/src/routes/auth.js`
@@ -112,27 +133,36 @@ Open `services/auth/src/routes/auth.js` (lines 94–97, inside `POST /auth/regis
           : 'USER';
 ```
 
-### Change ONLY `'ADMIN'` to `'SUPER_ADMIN'`:
+### Replace lines 94–97 with this:
 ```js
-      const globalRole =
-        fastify.config.adminBootstrapEmail && email === fastify.config.adminBootstrapEmail
-          ? 'SUPER_ADMIN'
-          : 'USER';
+      let globalRole = 'USER';
+      if (fastify.config.adminBootstrapEmail && email === fastify.config.adminBootstrapEmail) {
+        const superAdminExists = await fastify.db.query(
+          "SELECT 1 FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1",
+        );
+        if (superAdminExists.rows.length === 0) {
+          globalRole = 'SUPER_ADMIN';
+        }
+      }
 ```
 
 ### Every Single Line & Word Explained
 
-- `const globalRole =`
-  - `const`: declares a variable whose value cannot be reassigned later in this handler.
-  - `globalRole`: holds the role string we are about to insert into `auth.users.global_role`.
-- `fastify.config.adminBootstrapEmail && email === fastify.config.adminBootstrapEmail`
-  - `fastify.config.adminBootstrapEmail`: reads the lowercased bootstrap email loaded from Vault (`secret/data/auth`), or `null` if unset.
-  - `&&`: logical AND — first guarantees `adminBootstrapEmail` is NOT `null`/empty (so two empty values can never accidentally match!).
-  - `email === fastify.config.adminBootstrapEmail`: strict equality check comparing the normalized (trimmed + lowercased) registering email against the Vault bootstrap email.
-- `? 'SUPER_ADMIN'`
-  - Ternary operator (`condition ? valueIfTrue : valueIfFalse`). If the registering email IS the founder's bootstrap email, assign **`'SUPER_ADMIN'`** so the founder cannot be deleted by helper `ADMIN`s they promote later!
-- `: 'USER';`
-  - Every other user who registers gets `'USER'` — never `'ADMIN'` or `'SUPER_ADMIN'`.
+1. `let globalRole = 'USER';`
+   - `let`: declares a variable we may update inside the `if` block below.
+   - Defaults safely to `'USER'` for everyone!
+2. `if (fastify.config.adminBootstrapEmail && email === fastify.config.adminBootstrapEmail) {`
+   - `fastify.config.adminBootstrapEmail`: reads the lowercased bootstrap email loaded from Vault (`secret/data/auth`), or `null` if unset.
+   - `&&`: logical AND — guarantees `adminBootstrapEmail` is NOT `null`/empty before comparing.
+   - `email === fastify.config.adminBootstrapEmail`: strict equality comparing the registering user's lowercased email against Vault's bootstrap email.
+3. `const superAdminExists = await fastify.db.query("SELECT 1 FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1");`
+   - **Why check this?** Suppose a `SUPER_ADMIN` was ALREADY created earlier, and later someone edits `ADMIN_BOOTSTRAP_EMAIL` in `.env` to a different email and registers!
+   - `SELECT 1`: asks PostgreSQL only *"does at least one matching row exist?"* (doesn't waste bandwidth fetching user columns!).
+   - `WHERE global_role = 'SUPER_ADMIN' LIMIT 1`: stops scanning the instant it finds 1 `SUPER_ADMIN`.
+4. `if (superAdminExists.rows.length === 0) { globalRole = 'SUPER_ADMIN'; }`
+   - `superAdminExists.rows.length === 0`: true ONLY if **ZERO** `SUPER_ADMIN` accounts exist in the entire database yet!
+   - Only then does the very first admin become `'SUPER_ADMIN'`. If one already exists, `globalRole` stays `'USER'`!
+   - *(And even if two requests raced at the exact same millisecond, Step 1's `idx_single_super_admin` unique index still guarantees PostgreSQL only lets ONE succeed!)*
 
 ---
 
@@ -148,19 +178,23 @@ Open `services/auth/src/routes/oauth.js` (lines 133–136, inside `findOrCreateG
       : 'USER';
 ```
 
-### Change ONLY `'ADMIN'` to `'SUPER_ADMIN'`:
+### Replace lines 133–136 with this:
 ```js
-  const globalRole =
-    config.adminBootstrapEmail && profile.email === config.adminBootstrapEmail
-      ? 'SUPER_ADMIN'
-      : 'USER';
+  let globalRole = 'USER';
+  if (config.adminBootstrapEmail && profile.email === config.adminBootstrapEmail) {
+    const superAdminExists = await db.query(
+      "SELECT 1 FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1",
+    );
+    if (superAdminExists.rows.length === 0) {
+      globalRole = 'SUPER_ADMIN';
+    }
+  }
 ```
 
 ### Every Single Line & Word Explained
 
-- Why must we change this file too? Because if the founder signs up for the first time using **"Continue with Google"** instead of password signup, `findOrCreateGoogleUser()` runs instead of `POST /auth/register`.
-- `config.adminBootstrapEmail && profile.email === config.adminBootstrapEmail`: checks that `ADMIN_BOOTSTRAP_EMAIL` is set AND strictly matches Google's lowercased `profile.email`.
-- `? 'SUPER_ADMIN' : 'USER';`: grants `'SUPER_ADMIN'` to the bootstrap founder and `'USER'` to everyone else, matching `routes/auth.js` 100%.
+- Exact same single-`SUPER_ADMIN` logic as Step 2, using `config` and `db` (which are the parameter names passed into `findOrCreateGoogleUser(db, config, profile)`!).
+- Guarantees that if the founder signs up first via **"Continue with Google"**, they become the one and only `'SUPER_ADMIN'`; if a `SUPER_ADMIN` already exists, nobody else can ever become `'SUPER_ADMIN'` via Google either!
 
 ---
 
@@ -256,10 +290,10 @@ Open `services/auth/src/hooks/auth.js` (lines 24–40).
 
 ---
 
-## Step 5 — `services/auth/src/routes/rbac.js` (THE HEART OF SUPER ADMIN!)
+## Step 5 — `services/auth/src/routes/rbac.js` (THE HEART OF SINGLE `SUPER_ADMIN`!)
 
-Open `services/auth/src/routes/rbac.js`. We will upgrade **3 parts** in this file:
-1. Replace `countAdmins` with `countSuperAdmins` (lines 32–37)
+Open `services/auth/src/routes/rbac.js`. Because there is strictly **ONE** `SUPER_ADMIN` and nobody can ever demote or delete them, this file gets **even cleaner and shorter**! We will update **3 parts**:
+1. **DELETE** `countAdmins` completely (lines 32–37)
 2. Upgrade `PATCH /rbac/admin/users/:userId` (lines 74–148)
 3. Upgrade `DELETE /rbac/admin/users/:userId` (lines 150–201)
 
@@ -267,10 +301,11 @@ Open `services/auth/src/routes/rbac.js`. We will upgrade **3 parts** in this fil
 
 ---
 
-### Step 5A — Replace `countAdmins` (lines 32–37)
+### Step 5A — Delete `countAdmins` (lines 32–37)
 
-#### What you currently have:
+Delete lines 32–37 completely:
 ```js
+// DELETE THESE 6 LINES:
 async function countAdmins(db) {
   const result = await db.query(
     "SELECT COUNT(*)::int AS total FROM auth.users WHERE global_role = 'ADMIN'",
@@ -279,32 +314,9 @@ async function countAdmins(db) {
 }
 ```
 
-#### Replace it with:
-```js
-async function countSuperAdmins(db) {
-  const result = await db.query(
-    "SELECT COUNT(*)::int AS total FROM auth.users WHERE global_role = 'SUPER_ADMIN'",
-  );
-  return result.rows[0].total;
-}
-```
-
-#### Every Single Line & Word Explained
-
-1. `async function countSuperAdmins(db) {`
-   - `async`: marks the function asynchronous so we can `await` the PostgreSQL query inside it.
-   - `countSuperAdmins`: renamed from `countAdmins` because now the **irreplaceable platform owner** is `'SUPER_ADMIN'`! Having `0` helper `ADMIN`s is completely fine as long as at least `1` `SUPER_ADMIN` exists — having `0` `SUPER_ADMIN`s would lock the platform forever!
-   - `(db)`: receives `fastify.db` as its parameter.
-2. `const result = await db.query(`
-   - Runs the SQL query and waits for PostgreSQL's result object.
-3. `"SELECT COUNT(*)::int AS total FROM auth.users WHERE global_role = 'SUPER_ADMIN'",`
-   - Double quotes `"..."` in JS let us use single quotes `'SUPER_ADMIN'` inside the SQL string cleanly without escaping!
-   - `COUNT(*)`: counts how many rows match the `WHERE` condition.
-   - **`::int`**: **PostgreSQL type cast to 32-bit integer!** Why? Without `::int`, PostgreSQL's `COUNT(*)` returns a 64-bit `BIGINT`, and Node's `pg` driver converts `BIGINT` into a JavaScript **string** like `"1"` (because JS numbers lose precision past 2^53). Casting `::int` returns a real JavaScript number `1`!
-   - `AS total`: names the returned column `total` so we can read `result.rows[0].total`.
-   - `WHERE global_role = 'SUPER_ADMIN'`: counts ONLY rows whose role is `'SUPER_ADMIN'`.
-4. `return result.rows[0].total;`
-   - `COUNT(*)` ALWAYS returns exactly 1 row (even if the count is `0`), so `result.rows[0].total` is guaranteed to be an integer (`0`, `1`, `2`, ...).
+#### Why do we delete it?
+- Before, any `ADMIN` could demote/delete another `ADMIN`, so we had to count admins to make sure the count never hit `0`.
+- Now, there is **strictly ONE `SUPER_ADMIN`** and **ZERO API routes can ever demote or delete the `SUPER_ADMIN`!** Having `0` helper `ADMIN`s is totally fine (the `SUPER_ADMIN` still owns everything), and the single `SUPER_ADMIN` can NEVER be removed or demoted — so counting admins is completely unnecessary!
 
 ---
 
@@ -328,7 +340,7 @@ async function countSuperAdmins(db) {
           properties: {
             username: { type: 'string', minLength: 3, maxLength: 32, pattern: '^[a-zA-Z0-9_]+$' },
             displayName: { type: 'string', minLength: 1, maxLength: 100 },
-            globalRole: { type: 'string', enum: ['USER', 'ADMIN', 'SUPER_ADMIN'] },
+            globalRole: { type: 'string', enum: ['USER', 'ADMIN'] },
           },
         },
         response: {
@@ -361,19 +373,20 @@ async function countSuperAdmins(db) {
         return reply.code(404).send({ error: 'User not found' });
       }
 
+      if (targetUser.global_role === 'SUPER_ADMIN' && userId !== request.user.sub) {
+        return reply.code(403).send({ error: 'Only the super admin can modify their own account' });
+      }
+
+      if (targetUser.global_role === 'SUPER_ADMIN' && newRole !== null) {
+        return reply.code(400).send({ error: 'The super admin role cannot be changed' });
+      }
+
       if (userId !== request.user.sub && callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER') {
-        return reply.code(403).send({ error: 'Only a super admin can modify an admin or super admin' });
+        return reply.code(403).send({ error: 'Only the super admin can modify an admin' });
       }
 
       if (newRole !== null && newRole !== targetUser.global_role && callerRole !== 'SUPER_ADMIN') {
-        return reply.code(403).send({ error: 'Only a super admin can change user roles' });
-      }
-
-      if (targetUser.global_role === 'SUPER_ADMIN' && newRole !== null && newRole !== 'SUPER_ADMIN') {
-        const superAdminCount = await countSuperAdmins(fastify.db);
-        if (superAdminCount <= 1) {
-          return reply.code(400).send({ error: 'Cannot demote the last remaining super admin' });
-        }
+        return reply.code(403).send({ error: 'Only the super admin can change user roles' });
       }
 
       try {
@@ -401,10 +414,10 @@ async function countSuperAdmins(db) {
 
 #### Every Single Line & Word Explained (PATCH)
 
-1. **`globalRole: { type: 'string', enum: ['USER', 'ADMIN', 'SUPER_ADMIN'] },`**
+1. **`globalRole: { type: 'string', enum: ['USER', 'ADMIN'] },`**
+   - **LOOK CLOSELY AT `enum: ['USER', 'ADMIN']` — `'SUPER_ADMIN'` IS INTENTIONALLY NOT IN THIS LIST!**
    - `type: 'string'`: AJV verifies the field is a string.
-   - `enum: ['USER', 'ADMIN', 'SUPER_ADMIN']`: AJV ONLY accepts one of these 3 exact values. Sending `"globalRole": "ROOT"` fails automatically with `400 Bad Request` before our handler runs!
-   - *(Why allow `'SUPER_ADMIN'` in the schema here? So a founder `SUPER_ADMIN` can promote a co-founder to `SUPER_ADMIN` if needed — while our handler strictly blocks regular `ADMIN`s from EVER assigning `ADMIN` or `SUPER_ADMIN` with `403`!)*
+   - `enum: ['USER', 'ADMIN']`: AJV ONLY allows `'USER'` or `'ADMIN'`. If ANYONE — even the `SUPER_ADMIN` themselves — tries to send `"globalRole": "SUPER_ADMIN"`, Fastify's AJV validator immediately rejects it with **`400 Bad Request`** BEFORE your handler even runs! **Zero API path exists to ever create a second `SUPER_ADMIN`!**
 
 2. **`const { userId } = request.params;`**
    - Object destructuring: pulls `request.params.userId` (the `:userId` UUID from the URL, already validated by `userIdParamsSchema`) into a local constant `userId`.
@@ -413,28 +426,24 @@ async function countSuperAdmins(db) {
    - Reads the caller's **live DB role** (`'ADMIN'` or `'SUPER_ADMIN'`) that `fastify.requireAdmin` attached in Step 4.
 
 4. **`const newUsername = request.body.username?.trim() ?? null;`**
-   - `request.body.username`: the optional `username` field sent in JSON.
-   - `?.trim()`: **optional chaining** — if `username` was NOT sent (`undefined`), `?.` safely returns `undefined` instead of crashing with `Cannot read properties of undefined`. If it WAS sent, `.trim()` removes leading/trailing spaces.
-   - `?? null`: **nullish coalescing** — converts `undefined` into SQL `null` (so `COALESCE($1, username)` keeps the old username!).
+   - `?.trim()`: optional chaining — returns `undefined` safely if `username` was not sent, or trims spaces if it was.
+   - `?? null`: nullish coalescing — turns `undefined` into SQL `null` so `COALESCE($1, username)` leaves the old username untouched.
 
 5. **`const newDisplayName = request.body.displayName?.trim() || null;`**
-   - Notice `|| null` instead of `?? null`! Why? If someone sends `"displayName": "   "`, `.trim()` turns it into `""` (an empty string). `"" ?? null` would keep `""` (wiping the user's name blank!), whereas `"" || null` turns empty string `""` into `null` so `COALESCE` keeps the old display name!
+   - Uses `|| null` (NOT `?? null`) so a spaces-only string `"   "` trims to `""` and becomes `null` instead of wiping the user's display name blank!
 
 6. **`const newRole = request.body.globalRole ?? null;`**
-   - Either `'USER'`, `'ADMIN'`, `'SUPER_ADMIN'`, or `null` if `globalRole` wasn't included in the request body.
+   - Holds `'USER'`, `'ADMIN'`, or `null` if `globalRole` was omitted from the request body.
 
-7. **Guard #1 — Blocking Self Role-Change (both self-demote AND self-promote!):**
+7. **Guard #1 — Blocking Self Role-Change:**
    ```js
    if (userId === request.user.sub && newRole !== null && newRole !== callerRole) {
      return reply.code(400).send({ error: 'Admins cannot change their own role' });
    }
    ```
    - `userId === request.user.sub`: true ONLY when the caller is editing **their own account**.
-   - `newRole !== null`: true when the caller sent a `globalRole` field.
-   - `newRole !== callerRole`: true when the caller is trying to **change** their role to something different from what they currently have!
-     - Blocks `SUPER_ADMIN` from demoting themselves to `ADMIN` or `USER`.
-     - Blocks `ADMIN` from demoting themselves to `USER` **AND** blocks `ADMIN` from promoting themselves to `SUPER_ADMIN`!
-     - Still ALLOWS an `ADMIN` or `SUPER_ADMIN` to edit their own `username` or `displayName`!
+   - `newRole !== null && newRole !== callerRole`: true if they tried to change their role (e.g. `SUPER_ADMIN` trying to set themselves to `'USER'` or `'ADMIN'`, or `ADMIN` trying to demote themselves to `'USER'`).
+   - Still ALLOWS editing their own `username` or `displayName`!
 
 8. **Fetch Target User:**
    ```js
@@ -447,46 +456,48 @@ async function countSuperAdmins(db) {
      return reply.code(404).send({ error: 'User not found' });
    }
    ```
-   - Looks up the target user's current `id` and `global_role` in `auth.users`.
-   - If `!targetUser` (UUID doesn't exist in DB), immediately stops with `404 Not Found`.
+   - Looks up the target's live `id` and `global_role` in `auth.users`. Missing UUID → `404 User not found`.
 
-9. **Guard #2 — Hierarchy Shield (Regular `ADMIN` CANNOT touch `ADMIN` or `SUPER_ADMIN`!):**
+9. **Guard #2 — Nobody Else Can EVER Modify the `SUPER_ADMIN`:**
    ```js
-   if (userId !== request.user.sub && callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER') {
-     return reply.code(403).send({ error: 'Only a super admin can modify an admin or super admin' });
+   if (targetUser.global_role === 'SUPER_ADMIN' && userId !== request.user.sub) {
+     return reply.code(403).send({ error: 'Only the super admin can modify their own account' });
    }
    ```
-   - `userId !== request.user.sub`: only applies when editing **someone else** (so an `ADMIN` can still edit their own `displayName`!).
-   - `callerRole !== 'SUPER_ADMIN'`: true when the caller is only a regular helper `'ADMIN'`.
-   - `targetUser.global_role !== 'USER'`: true when the target is an `'ADMIN'` OR a `'SUPER_ADMIN'`.
-   - All 3 true → **`403 Forbidden`**! A newly promoted `ADMIN` can **NEVER** edit, rename, or demote the founder (`SUPER_ADMIN`) or another `ADMIN`!
+   - `targetUser.global_role === 'SUPER_ADMIN'`: true if the target row is the single `SUPER_ADMIN`.
+   - `userId !== request.user.sub`: true if someone ELSE (like a helper `ADMIN`) sent this request.
+   - Immediately rejects with **`403 Forbidden`**!
 
-10. **Guard #3 — Role-Change Shield (ONLY `SUPER_ADMIN` can promote or demote anyone!):**
+10. **Guard #3 — The `SUPER_ADMIN` Role Can NEVER Be Changed:**
+    ```js
+    if (targetUser.global_role === 'SUPER_ADMIN' && newRole !== null) {
+      return reply.code(400).send({ error: 'The super admin role cannot be changed' });
+    }
+    ```
+    - Defense-in-depth check: because AJV only allows `'USER'` or `'ADMIN'`, ANY non-null `newRole` on the `SUPER_ADMIN` would demote them → blocked with **`400 Bad Request`**!
+
+11. **Guard #4 — Regular `ADMIN` Cannot Modify Another `ADMIN`:**
+    ```js
+    if (userId !== request.user.sub && callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER') {
+      return reply.code(403).send({ error: 'Only the super admin can modify an admin' });
+    }
+    ```
+    - `userId !== request.user.sub`: allows an `ADMIN` to edit their own `displayName`.
+    - `callerRole !== 'SUPER_ADMIN'`: caller is only a helper `'ADMIN'`.
+    - `targetUser.global_role !== 'USER'`: target is another `'ADMIN'`.
+    - Result: **`403 Forbidden`**! Only the single `SUPER_ADMIN` can edit helper `ADMIN`s!
+
+12. **Guard #5 — ONLY the `SUPER_ADMIN` Can Promote/Demote Roles (`USER` ↔ `ADMIN`):**
     ```js
     if (newRole !== null && newRole !== targetUser.global_role && callerRole !== 'SUPER_ADMIN') {
-      return reply.code(403).send({ error: 'Only a super admin can change user roles' });
+      return reply.code(403).send({ error: 'Only the super admin can change user roles' });
     }
     ```
-    - `newRole !== null`: the request included `globalRole`.
-    - **`newRole !== targetUser.global_role`**: **SUPER IMPORTANT DETAIL!** Why did we write `!== targetUser.global_role`?
-      - Suppose regular `ADMIN` Bob edits regular `USER` Alice's `displayName`, and the frontend form submits `{ username: "alice", displayName: "Alice M.", globalRole: "USER" }`.
-      - Here `newRole` is `'USER'` and `targetUser.global_role` is ALREADY `'USER'`, so `newRole !== targetUser.global_role` is `false` → **allowed!**
-      - Now suppose regular `ADMIN` Bob tries to promote Alice to `'ADMIN'` or `'SUPER_ADMIN'`. Now `'ADMIN' !== 'USER'` is `true` AND `callerRole !== 'SUPER_ADMIN'` is `true` → **`403 Forbidden`!** Only a `SUPER_ADMIN` can ever grant or revoke roles!
+    - **`newRole !== targetUser.global_role`**: why check `!== targetUser.global_role`?
+      - If helper `ADMIN` Bob edits regular `USER` Alice's `displayName` and the form resends `globalRole: 'USER'`, `'USER' !== 'USER'` is `false` → allowed!
+      - If helper `ADMIN` Bob tries to promote Alice to `'ADMIN'`, `'ADMIN' !== 'USER'` is `true` AND `callerRole !== 'SUPER_ADMIN'` is `true` → **`403 Forbidden`**!
 
-11. **Guard #4 — Last-Super-Admin Shield:**
-    ```js
-    if (targetUser.global_role === 'SUPER_ADMIN' && newRole !== null && newRole !== 'SUPER_ADMIN') {
-      const superAdminCount = await countSuperAdmins(fastify.db);
-      if (superAdminCount <= 1) {
-        return reply.code(400).send({ error: 'Cannot demote the last remaining super admin' });
-      }
-    }
-    ```
-    - Runs when a target is currently `'SUPER_ADMIN'` AND the request is trying to change their role to `'ADMIN'` or `'USER'`.
-    - Calls `await countSuperAdmins(fastify.db)` to check how many `'SUPER_ADMIN'` accounts exist in PostgreSQL right now.
-    - If `superAdminCount <= 1`, blocks with `400 Bad Request` so SyncSpace can NEVER end up with zero `SUPER_ADMIN`s!
-
-12. **Atomic Partial Update (`COALESCE`) & Duplicate Username (`23505`):**
+13. **Atomic Partial Update (`COALESCE`) & Duplicate Username (`23505`):**
     ```js
     SET username = COALESCE($1, username),
       display_name = COALESCE($2, display_name),
@@ -495,10 +506,10 @@ async function countSuperAdmins(db) {
     WHERE id = $4
     RETURNING id, username, email, display_name, global_role, created_at
     ```
-    - `COALESCE($1, username)`: PostgreSQL built-in function that returns the **first non-NULL argument**. If `$1` is `null` (caller didn't send `username`), it keeps the existing `username` column untouched; if `$1` is a string, it updates it!
-    - `updated_at = NOW()`: stamps the exact update timestamp.
-    - `RETURNING ...`: returns the freshly updated row in the same round-trip (explicitly omitting `password_hash`).
-    - `if (err.code === '23505')`: catches PostgreSQL's unique constraint violation if the new `username` is already taken by someone else → `409 Conflict`.
+    - `COALESCE($1, username)`: returns the first non-NULL value (keeps old value when parameter is `null`).
+    - `updated_at = NOW()`: stamps current UTC timestamp.
+    - `RETURNING ...`: returns updated row without `password_hash`.
+    - `err.code === '23505'`: duplicate username → `409 Conflict`.
 
 ---
 
@@ -543,15 +554,12 @@ async function countSuperAdmins(db) {
         return reply.code(404).send({ error: 'User not found' });
       }
 
-      if (callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER') {
-        return reply.code(403).send({ error: 'Only a super admin can delete an admin or super admin' });
+      if (targetUser.global_role === 'SUPER_ADMIN') {
+        return reply.code(403).send({ error: 'The super admin account cannot be deleted' });
       }
 
-      if (targetUser.global_role === 'SUPER_ADMIN') {
-        const superAdminCount = await countSuperAdmins(fastify.db);
-        if (superAdminCount <= 1) {
-          return reply.code(400).send({ error: 'Cannot delete the last remaining super admin' });
-        }
+      if (callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER') {
+        return reply.code(403).send({ error: 'Only the super admin can delete an admin' });
       }
 
       await fastify.db.query('DELETE FROM auth.users WHERE id = $1', [userId]);
@@ -566,60 +574,62 @@ async function countSuperAdmins(db) {
 
 #### Every Single Line & Word Explained (DELETE)
 
-1. `const { userId } = request.params;` — extracts the target UUID from `/rbac/admin/users/:userId`.
+1. `const { userId } = request.params;` — grabs the target UUID from the URL.
 2. `const callerRole = request.callerRole;` — reads the caller's live DB role (`'ADMIN'` or `'SUPER_ADMIN'`) set by `requireAdmin`.
-3. `if (userId === request.user.sub) { return reply.code(400).send({ error: 'Admins cannot delete their own account' }); }`
-   - Self-delete guard: nobody (neither `ADMIN` nor `SUPER_ADMIN`) can delete themselves via the admin dashboard.
-4. `const existingResult = await fastify.db.query('SELECT id, global_role FROM auth.users WHERE id = $1', [userId]);`
-   - Fetches the target's live `global_role`; if missing (`!targetUser`), returns `404 User not found`.
-5. **`if (callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER')`**
-   - **THIS IS THE EXACT LINE THAT FIXES THE JURY'S ATTACK!**
-   - Suppose Founder (`SUPER_ADMIN`) promotes Bob to `'ADMIN'`.
-   - Bob sends `DELETE /api/rbac/admin/users/<founderId>`:
-     - `callerRole !== 'SUPER_ADMIN'` → `'ADMIN' !== 'SUPER_ADMIN'` is **`true`**
-     - `targetUser.global_role !== 'USER'` → `'SUPER_ADMIN' !== 'USER'` is **`true`**
-     - Both true → **`403 Forbidden`: `'Only a super admin can delete an admin or super admin'`**!
-   - Same if Bob tries to delete another helper `'ADMIN'` → **`403 Forbidden`**!
-   - If Bob deletes a normal `'USER'` (e.g., spammer Eve) → `targetUser.global_role !== 'USER'` is **`false`** → **allowed!**
-6. **`if (targetUser.global_role === 'SUPER_ADMIN') { const superAdminCount = await countSuperAdmins(fastify.db); if (superAdminCount <= 1) ... }`**
-   - Even a `SUPER_ADMIN` can never leave the platform with zero `SUPER_ADMIN`s (`400`).
+3. `if (userId === request.user.sub)` → **`400`**: nobody can delete their own account.
+4. `const targetUser = existingResult.rows[0]; if (!targetUser)` → **`404`**: target doesn't exist.
+5. **`if (targetUser.global_role === 'SUPER_ADMIN') { return reply.code(403).send({ error: 'The super admin account cannot be deleted' }); }`**
+   - **UNCONDITIONAL SHIELD:** The single `SUPER_ADMIN` can **NEVER** be deleted by anyone through the API!
+   - Stops the jury's exact attack: a newly promoted helper `ADMIN` trying `DELETE /api/rbac/admin/users/<superAdminId>` hits **`403 Forbidden`**!
+6. **`if (callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER')`**
+   - Blocks a helper `ADMIN` from deleting another helper `ADMIN` (**`403 Forbidden`**).
+   - Still allows a helper `ADMIN` to delete regular `'USER'` accounts, and allows the `SUPER_ADMIN` to delete any `'ADMIN'` or `'USER'`!
 7. `await fastify.db.query('DELETE FROM auth.users WHERE id = $1', [userId]);`
-   - Deletes the user row from `auth.users`. Because `auth.refresh_tokens` and `auth.oauth_accounts` both have `REFERENCES auth.users(id) ON DELETE CASCADE`, PostgreSQL automatically deletes all their refresh tokens and linked OAuth accounts in the same transaction!
+   - Deletes the user row, and `ON DELETE CASCADE` automatically wipes all their rows in `auth.refresh_tokens` and `auth.oauth_accounts`.
 
 ---
 
 ## Step 6 — `scripts/create-local-admin.mjs`
 
-Open `scripts/create-local-admin.mjs` (lines 14–20).
+Open `scripts/create-local-admin.mjs` (lines 12–29).
 
-### What you currently have:
+### Replace the `try { ... }` block (lines 13–26) with this:
 ```js
-    `INSERT INTO auth.users (username, email, password_hash, display_name, global_role)
-     VALUES ($1, $2, $3, $4, 'ADMIN')
-     ON CONFLICT (username) DO UPDATE
-     SET password_hash = EXCLUDED.password_hash, global_role = 'ADMIN', updated_at = NOW()
-     WHERE auth.users.email = EXCLUDED.email
-     RETURNING username`,
-```
+try {
+  const existingSuper = await db.query(
+    "SELECT username, email FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1",
+  );
+  if (existingSuper.rows.length > 0 && existingSuper.rows[0].email !== email) {
+    throw new Error(`A super admin already exists (${existingSuper.rows[0].username}).`);
+  }
 
-### Replace both `'ADMIN'` with `'SUPER_ADMIN'`:
-```js
+  const account = await db.query(
     `INSERT INTO auth.users (username, email, password_hash, display_name, global_role)
      VALUES ($1, $2, $3, $4, 'SUPER_ADMIN')
      ON CONFLICT (username) DO UPDATE
      SET password_hash = EXCLUDED.password_hash, global_role = 'SUPER_ADMIN', updated_at = NOW()
      WHERE auth.users.email = EXCLUDED.email
      RETURNING username`,
+    [username, email, await hashPassword(password), username],
+  );
+  if (account.rowCount === 0) {
+    throw new Error('Username admin already belongs to another account.');
+  }
+  console.log(`Local super admin ready. Username: ${username}. Password: ${password}.`);
+} finally {
+  await db.close();
+}
 ```
 
 ### Every Single Line & Word Explained
 
-- `VALUES ($1, $2, $3, $4, 'SUPER_ADMIN')`: when creating the local `admin` account on a fresh DB, gives it `'SUPER_ADMIN'` right away.
-- `ON CONFLICT (username) DO UPDATE`: PostgreSQL "upsert" — if a row with `username = 'admin'` already exists, update it instead of failing with `23505`.
-- `SET password_hash = EXCLUDED.password_hash, global_role = 'SUPER_ADMIN', updated_at = NOW()`:
-  - `EXCLUDED` is PostgreSQL's special keyword representing the new row we tried to insert.
-  - Updates the existing local `admin`'s `global_role` to `'SUPER_ADMIN'` too (so re-running `make local-admin` automatically upgrades your existing local `admin`!).
-- `WHERE auth.users.email = EXCLUDED.email`: safety guard — only updates if the existing `'admin'` username also belongs to `admin@syncspace.test`, so it won't overwrite a real user who picked the username `admin`.
+- `const existingSuper = await db.query("SELECT username, email FROM auth.users WHERE global_role = 'SUPER_ADMIN' LIMIT 1");`
+  - Checks whether a `SUPER_ADMIN` already exists in PostgreSQL.
+- `if (existingSuper.rows.length > 0 && existingSuper.rows[0].email !== email)`:
+  - If a DIFFERENT account is already the single `SUPER_ADMIN`, stops cleanly with a readable error instead of trying to violate `idx_single_super_admin`!
+  - If the existing `SUPER_ADMIN` IS `admin@syncspace.test` (same `email`), allows re-running `make local-admin` to refresh its password cleanly.
+- `VALUES ($1, $2, $3, $4, 'SUPER_ADMIN')` & `ON CONFLICT (username) DO UPDATE SET ... global_role = 'SUPER_ADMIN'`:
+  - Creates the very first local `admin` as `'SUPER_ADMIN'`, or upgrades an existing local `admin` row (whose email matches `EXCLUDED.email`) to `'SUPER_ADMIN'`.
 
 ---
 
@@ -836,19 +846,21 @@ Let's make the Admin UI **actually match our backend `SUPER_ADMIN` rules** so te
    ```
    - `...(condition ? { key: value } : {})`: **object spread trick** — if `isSuperAdmin && draft.id !== accountId` is `true`, merges `globalRole` into the JSON body; if `false`, spreads an empty `{}` (adds nothing!).
 
-5. **Lines 262–270 (table row rendering):** Show `formatRole(user.globalRole)` AND hide Edit/Delete buttons on `ADMIN`/`SUPER_ADMIN` rows when a regular `ADMIN` is viewing:
+5. **Lines 262–270 (table row rendering):** Show `formatRole(user.globalRole)` AND hide Edit/Delete buttons on `ADMIN`/`SUPER_ADMIN` rows when a regular `ADMIN` is viewing (and NEVER show Delete on the `SUPER_ADMIN` row!):
    ```tsx
    const canManageRow =
      isSuperAdmin || user.id === accountId || user.globalRole === "USER";
    const canDeleteRow =
-     user.id !== accountId && (isSuperAdmin || user.globalRole === "USER");
+     user.id !== accountId &&
+     user.globalRole !== "SUPER_ADMIN" &&
+     (isSuperAdmin || user.globalRole === "USER");
    ```
    - `canManageRow`: `SUPER_ADMIN` can edit anyone; a regular `ADMIN` can edit themselves OR normal `"USER"` rows, NOT other `"ADMIN"` or `"SUPER_ADMIN"` rows!
-   - `canDeleteRow`: nobody sees Delete on their own row (`user.id !== accountId`); a regular `ADMIN` sees Delete ONLY on `"USER"` rows!
+   - `canDeleteRow`: nobody sees Delete on their own row (`user.id !== accountId`) or on the `"SUPER_ADMIN"` row; a regular `ADMIN` sees Delete ONLY on `"USER"` rows!
    - Render the Role cell as: `<td className="p-4">{formatRole(user.globalRole)}</td>`
    - Wrap the Edit button with `{canManageRow && (...)}` and the Delete button with `{canDeleteRow && (...)}`.
 
-6. **Lines 291–299 (Edit popup role dropdown):** Show the Role `<select>` ONLY to `SUPER_ADMIN` (never to regular `ADMIN`s!), and include `Super Admin`:
+6. **Lines 291–299 (Edit popup role dropdown):** Show the Role `<select>` ONLY to `SUPER_ADMIN` (never to regular `ADMIN`s!), with **ONLY `User` and `Admin`** (NEVER `Super Admin`!):
    ```tsx
    {isSuperAdmin && draft.id !== accountId && (
      <label className="grid gap-1 text-sm font-medium text-secondary">
@@ -860,13 +872,13 @@ Let's make the Admin UI **actually match our backend `SUPER_ADMIN` rules** so te
        >
          <option value="USER">User</option>
          <option value="ADMIN">Admin</option>
-         <option value="SUPER_ADMIN">Super Admin</option>
        </select>
      </label>
    )}
    ```
-   - `event.target.value as Role`: TypeScript type assertion telling TS the `<select>` value is one of our 3 `Role` strings.
-   - Remember: hiding buttons in the UI is just UX convenience — **the real security lives in Step 5 (`services/auth/src/routes/rbac.js`)**, which still returns `403` even if a helper `ADMIN` attacks directly with `curl`!
+   - Notice `<option value="SUPER_ADMIN">` is **NOT** in the dropdown — there is zero UI option to create a second `SUPER_ADMIN`!
+   - `event.target.value as Role`: TypeScript type assertion telling TS the `<select>` value is one of our `Role` strings.
+   - Remember: hiding buttons in the UI is just UX convenience — **the real locks live in Step 1 (`idx_single_super_admin`) and Step 5 (`enum: ['USER', 'ADMIN']` + `routes/rbac.js`)**, which still reject `curl` attacks with `400` / `403`!
 
 ---
 
@@ -938,7 +950,7 @@ BOB_TOKEN=$(curl -sk -X POST https://localhost:8443/api/auth/login \
     -H "Content-Type: application/json" \
     -d '{"globalRole":"USER"}'
   ```
-- **Attack C: `helper_bob` tries to PROMOTE himself to `SUPER_ADMIN` -> MUST return `400 Bad Request`!**
+- **Attack C: `helper_bob` tries to PROMOTE himself to `SUPER_ADMIN` -> MUST return `400 Bad Request` (rejected by AJV schema before handler even runs!)**
   ```bash
   curl -sk -i -X PATCH "https://localhost:8443/api/rbac/admin/users/<BOB_ID>" \
     -H "Authorization: Bearer $BOB_TOKEN" \
@@ -951,6 +963,13 @@ BOB_TOKEN=$(curl -sk -X POST https://localhost:8443/api/auth/login \
     -H "Authorization: Bearer $BOB_TOKEN" \
     -H "Content-Type: application/json" \
     -d '{"globalRole":"ADMIN"}'
+  ```
+- **Attack E: Even Founder (`SUPER_ADMIN`) tries to create a 2nd `SUPER_ADMIN` -> MUST return `400 Bad Request` (strictly ONE `SUPER_ADMIN` ever!)**
+  ```bash
+  curl -sk -i -X PATCH "https://localhost:8443/api/rbac/admin/users/<BOB_ID>" \
+    -H "Authorization: Bearer $SUPER_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"globalRole":"SUPER_ADMIN"}'
   ```
 
 ### 6. Prove helper `ADMIN` can STILL do their normal job & Founder cannot lock themselves out!
