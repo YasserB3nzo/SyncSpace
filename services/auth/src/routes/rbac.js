@@ -29,12 +29,12 @@ function toPublicUser(row) {
   };
 }
 
-async function countAdmins(db) {
-  const result = await db.query(
-    "SELECT COUNT(*)::int AS total FROM auth.users WHERE global_role = 'ADMIN'",
-  );
-  return result.rows[0].total;
-}
+// async function countAdmins(db) {
+//   const result = await db.query(
+//     "SELECT COUNT(*)::int AS total FROM auth.users WHERE global_role = 'ADMIN'",
+//   );
+//   return result.rows[0].total;
+// }
 
 export async function rbacRoutes(fastify) {
   fastify.get(
@@ -77,7 +77,7 @@ export async function rbacRoutes(fastify) {
       preHandler: [fastify.authenticate, fastify.requireAdmin],
       schema: {
         tags: ['RBAC (Admin)'],
-        summary: 'Edit a user profile or change their globalRole (Admin only)',
+        summary: 'Edit a user profile or change their globalRole (Admin / Super Admin)',
         security: [{ bearerAuth: [] }],
         params: userIdParamsSchema,
         body: {
@@ -102,12 +102,13 @@ export async function rbacRoutes(fastify) {
     },
     async (request, reply) => {
       const { userId } = request.params;
+      const callerRole = request.callerRole;
       const newUsername = request.body.username?.trim() ?? null;
       const newDisplayName = request.body.displayName?.trim() || null;
       const newRole = request.body.globalRole ?? null;
 
-      if (userId === request.user.sub && newRole === 'USER') {
-        return reply.code(400).send({ error: 'Admins cannot demote their own account' });
+      if (userId === request.user.sub && newRole !== NULL && newRole !== callerRole) {
+        return reply.code(400).send({ error: 'Admins cannot change their own role' });
       }
 
       const existingResult = await fastify.db.query(
@@ -119,11 +120,20 @@ export async function rbacRoutes(fastify) {
         return reply.code(404).send({ error: 'User not found' });
       }
 
-      if (targetUser.global_role === 'ADMIN' && newRole === 'USER') {
-        const adminCount = await countAdmins(fastify.db);
-        if (adminCount <= 1) {
-          return reply.code(400).send({ error: 'Cannot demote the last remaining admin' });
-        }
+      if (targetUser.global_role === 'SUPER_ADMIN' && userId !== request.user.sub) {
+          return reply.code(403).send({ error: 'Only the super admin can modify their own account' });
+      }
+
+      if (targetUser.global_role === 'SUPER_ADMIN' && newRole !== null) {
+          return reply.code(400).send({ error: 'The super admin role cannot be changed' });
+      }
+
+      if (userId !== request.user.sub && callerRole !== 'SUPER_ADMIN' && targetUser.global_role !== 'USER') {
+          return reply.code(403).send({ error: 'Only the super admin can modify an admin' });
+      }
+
+      if (newRole !== null && newRole !== targetUser.global_role && callerRole !== 'SUPER_ADMIN' ) {
+          return reply.code(403).send({ error: 'Only the super admin can change roles' });
       }
 
       try {
